@@ -1,0 +1,130 @@
+name: CI
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      APP_ENV: test
+      API_HOST: 0.0.0.0
+      API_PORT: 8001
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: english_ai_test
+      POSTGRES_USER: english_ai_test
+      POSTGRES_PASSWORD: test_password
+      REDIS_HOST: localhost
+      REDIS_PORT: 6379
+      REDIS_DB: 0
+      WEB_ORIGIN: http://localhost:3000
+      WEB_ORIGINS: http://localhost:3000,http://localhost:3001
+      LOG_LEVEL: INFO
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: english_ai_test
+          POSTGRES_USER: english_ai_test
+          POSTGRES_PASSWORD: test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U english_ai_test -d english_ai_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - name: Install dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Run Alembic migrations
+        run: alembic upgrade head
+      - name: Run Ruff
+        run: ruff check app tests
+      - name: Run Pytest
+        run: pytest
+      - name: Run coverage
+        run: pytest --cov=app --cov-report=term-missing
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    env:
+      NEXT_PUBLIC_API_BASE_URL: http://localhost:8001
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Run lint
+        run: npm run lint
+      - name: Run tests
+        run: npm run test
+      - name: Run build
+        run: npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare CI Docker environment
+        run: |
+          cat <<'EOF' > .env
+          APP_ENV=test
+          WEB_HOST=localhost
+          WEB_PORT=3000
+          WEB_ORIGIN=http://localhost:3000
+          WEB_ORIGINS=http://localhost:3000,http://localhost:3001
+          API_HOST=0.0.0.0
+          API_PORT=8001
+          LOG_LEVEL=INFO
+          POSTGRES_HOST=postgres
+          POSTGRES_PORT=5432
+          POSTGRES_DB=english_ai_test
+          POSTGRES_USER=english_ai_test
+          POSTGRES_PASSWORD=test_password
+          REDIS_HOST=redis
+          REDIS_PORT=6379
+          REDIS_DB=0
+          REDIS_PASSWORD=
+          NEXT_PUBLIC_API_BASE_URL=http://localhost:8001
+          EOF
+      - name: Validate Docker Compose configuration
+        run: docker compose config
+      - name: Build Docker images
+        run: docker compose build
